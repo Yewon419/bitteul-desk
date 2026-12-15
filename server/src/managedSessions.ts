@@ -209,11 +209,15 @@ interface Pending extends PermissionAsk {
 }
 
 interface LiveSession {
+  /** Background sessions: the short id `claude stop` takes. */
+  id?: string;
   sessionId?: string;
   kind?: string;
   pid?: number;
   /** Interactive sessions: 'idle' between turns, 'busy' inside one. */
   status?: string;
+  /** Background sessions (no pid): 'blocked' while waiting on the user. */
+  state?: string;
 }
 
 const LIVE_CACHE_MS = 3000;
@@ -634,10 +638,18 @@ export class ManagedSessions {
    *  dashboard resumes it here. Only between turns: a busy one is refused. */
   async takeOver(sessionId: string): Promise<void> {
     const live = (await this.listAgents()).find(
-      (s) => s.sessionId === sessionId && s.pid !== undefined && !this.sessions.has(sessionId),
+      (s) =>
+        s.sessionId === sessionId &&
+        (s.pid !== undefined || s.kind === 'background') &&
+        !this.sessions.has(sessionId),
     );
-    if (!live || live.pid === undefined) {
+    if (!live) {
       throw new DashboardSessionError('session is not open in a terminal', 404);
+    }
+    if (live.pid === undefined) {
+      await this.stopBackground(sessionId, live);
+      this.liveCache = null;
+      return;
     }
     if (live.status !== 'idle') {
       throw new DashboardSessionError(`terminal session is ${live.status ?? 'not idle'}`, 409);
@@ -653,6 +665,39 @@ export class ManagedSessions {
       throw new DashboardSessionError(`terminal Claude (pid ${pid}) did not exit`, 500);
     }
     this.liveCache = null;
+  }
+
+  /** A background session (`claude --bg`) has no pid to signal; `claude stop` ends it and keeps
+   *  its conversation. Only while it waits on the user: a working one is refused. */
+  private async stopBackground(sessionId: string, live: LiveSession): Promise<void> {
+    if (live.state !== 'blocked') {
+      throw new DashboardSessionError(`background session is ${live.state ?? 'not waiting'}`, 409);
+    }
+    const shortId = live.id;
+    if (!shortId) throw new DashboardSessionError('background session has no id to stop', 500);
+    this.log('taking a background session over', { sessionId, id: shortId });
+    await new Promise<void>((resolve, reject) => {
+      execFile(
+        this.claudeExe,
+        ['stop', shortId],
+        { timeout: 15000, windowsHide: true },
+        (err, _out, errOut) => {
+          if (err) {
+            reject(
+              new DashboardSessionError(
+                `claude stop ${shortId} failed: ${err.message} ${errOut}`,
+                500,
+              ),
+            );
+          } else resolve();
+        },
+      );
+    });
+    for (let waited = 0; waited < TAKE_OVER_WAIT_MS; waited += 500) {
+      if (!(await this.listAgents()).some((s) => s.sessionId === sessionId)) return;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    throw new DashboardSessionError(`background session ${shortId} did not stop`, 500);
   }
 
   /** /desk from a terminal: once that terminal Claude is idle (the turn that ran /desk has
