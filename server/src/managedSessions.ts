@@ -279,7 +279,8 @@ function toCommandList(commands: SlashCommand[]): SessionCatalog['commands'] {
   }));
 }
 
-/** Resolve the installed claude executable: env override, else next to the npm shim on PATH. */
+/** Resolve the installed claude executable: env override, else the native install (it updates
+ *  itself while sessions run, and the server's PATH is fixed at launch), else PATH. */
 export function resolveClaudeExecutable(): string {
   const override = process.env.BITTEUL_CLAUDE_EXE;
   if (override) {
@@ -287,6 +288,8 @@ export function resolveClaudeExecutable(): string {
     return override;
   }
   const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  const native = path.join(os.homedir(), '.local', 'bin', exe);
+  if (fs.existsSync(native)) return native;
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
     const candidates = [
       path.join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', exe),
