@@ -1124,6 +1124,9 @@ function registerPushRoutes(
     push.notify({ title, body, sessionId: ask.sessionId, tag: `ask:${ask.sessionId}` }, shownIn);
   });
 
+  // PixelAgentsServer.start() passes `store!`, and callers such as tests may omit it.
+  if ((options.store as AgentStateStore | undefined) === undefined) return;
+
   // Terminal sessions: only hook signals count. Without hooks a transcript timer guesses
   // from silence, and any long-running command or pause would buzz the phone.
   options.store.on('broadcast', (message) => {
